@@ -1,0 +1,79 @@
+# Assesses a new issue and, when a maintainer asks, fixes it as a pull request, ready for
+# review, by the shared workflow of menil/issue-and-pr-agent-actions (called by @v1, the
+# latest 1.x release). Read "Issue implementation" in that repository's README first. It
+# needs the repository setting "Allow GitHub Actions to create and approve pull requests",
+# it uses the Claude subscription token, and the model only ever runs the commands below.
+#
+# A new issue by an owner, member or collaborator is assessed (a model says whether it is
+# real) and stops there. A fix is attempted when someone with write access applies the
+# ready-to-implement label. Set the repository variable AGENT_AUTO to 'true' to go straight
+# to the fix, or to 'off' to stop the automatic assessment. The no-agent label keeps the
+# agent off an issue.
+#
+# The checks run in the devenv shell of cv/. None of the repository's other secrets
+# (Cloudflare, the resume details) reach this workflow: it is given only the two below.
+# The checks on a pull request the agent opens wait for someone to click "Approve and run".
+name: Implement issue
+
+on:
+  issues:
+    types: [opened, labeled]
+
+# Nothing by default; the one job below asks for what the jobs it calls need between them.
+permissions: {}
+
+# One run per issue, queued and never cancelled halfway.
+concurrency:
+  group: implement-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  implement:
+    # The most the called jobs need between them. Each of them asks for less, and none asks
+    # for `workflows`.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: menil/issue-and-pr-agent-actions/.github/workflows/implement.yml@v1
+    with:
+      # Repository variables, both optional. AGENT_AUTO: unset only assesses new trusted
+      # issues, 'true' also fixes them, 'off' does neither. AGENT_DAILY_CAP: the most
+      # assessments in 24 hours; unset means 5 and 0 pauses everything.
+      agent_auto: ${{ vars.AGENT_AUTO }}
+      daily_cap: ${{ vars.AGENT_DAILY_CAP }}
+      install_nix: true
+      # The model may not run a shell or `cd`, and the tools are in the devenv shell of cv/,
+      # so the commands go through a wrapper that enters it. It lives outside the checkout,
+      # so it is never part of a change, and it passes its arguments to `just` and nothing
+      # else.
+      setup_command: |
+        nix profile install nixpkgs#devenv
+        mkdir -p /tmp/cv-tools
+        printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "cd '$PWD/cv'" 'exec devenv shell just "$@"' > /tmp/cv-tools/just
+        chmod +x /tmp/cv-tools/just
+      assess_command_tools: "Bash(/tmp/cv-tools/just validate)"
+      fix_command_tools: "Bash(/tmp/cv-tools/just validate),Bash(/tmp/cv-tools/just lint),Bash(/tmp/cv-tools/just test),Bash(/tmp/cv-tools/just typecheck),Bash(/tmp/cv-tools/just validate-resume),Bash(/tmp/cv-tools/just check-format),Bash(/tmp/cv-tools/just format)"
+      repository_notes: |
+        This repository builds a CV from a YAML database. Everything is in cv/: the source
+        in cv/src/, the tests in cv/tests/, the resume database in cv/resources/cv.yaml and
+        the rendering in the Markdown, DOCX and PDF builders. Run the checks with
+        `/tmp/cv-tools/just validate`, exactly like that: it enters the devenv shell of cv/
+        for you, and no other way of running them works. The real name, email, phone number
+        and profiles are never in the repository, only placeholders such as {{ name }}.
+        Do not claim that a layout or a generated file looks right: only the code is
+        checked here, not its output.
+      fix_repository_notes: |
+        This repository builds a CV from a YAML database. Everything is in cv/: the source
+        in cv/src/, the tests in cv/tests/, the resume database in cv/resources/cv.yaml and
+        the rendering in the Markdown, DOCX and PDF builders. Run the checks with
+        `/tmp/cv-tools/just validate` (or lint, test, typecheck, validate-resume,
+        check-format or format after it), exactly like that: it enters the devenv shell of
+        cv/ for you, and no other way of running them works. Never write a real name,
+        email, phone number, address or profile into any file: use the placeholders that
+        are already there, such as {{ name }}. Add a regression test next to the existing
+        ones for any behaviour you change, and do not claim that a layout or a generated
+        file looks right, because only the code is checked here, not its output.
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
